@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.rendering.v1.FabricRenderState;
 import net.fabricmc.fabric.api.client.rendering.v1.RenderStateDataKey;
@@ -44,6 +45,7 @@ public final class Poser {
         if (id == null) return;
         Scene.Actor actor = Scene.current.find(id);
         if (actor == null) return;
+        if (actor.tracks.values().stream().anyMatch(t -> !t.keys.isEmpty())) setEmfPaused(id, true);
         float time = Scene.time();
         for (Map.Entry<String, Scene.Track> entry : actor.tracks.entrySet()) {
             if (entry.getValue().keys.isEmpty()) continue;
@@ -57,6 +59,22 @@ public final class Poser {
             part.x += v[3];
             part.y -= v[4]; // model space points down, the editor points up
             part.z += v[5];
+        }
+    }
+
+    /**
+     * Entity Model Features animates models just before drawing, which would overwrite our pose.
+     * Pause it for our actors only. Reflection, so EMF stays optional.
+     */
+    @SuppressWarnings("unchecked")
+    public static void setEmfPaused(UUID id, boolean paused) {
+        try {
+            Set<UUID> set = (Set<UUID>) Class.forName("traben.entity_model_features.utils.EMFAnimationPauseHandler")
+                    .getField("entitiesPaused").get(null);
+            if (paused) set.add(id);
+            else set.remove(id);
+        } catch (ReflectiveOperationException ignored) {
+            // EMF is not installed
         }
     }
 

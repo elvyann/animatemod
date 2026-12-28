@@ -1,7 +1,11 @@
 package dev.animstudio;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -15,7 +19,7 @@ import org.lwjgl.glfw.GLFW;
 
 public class EditorScreen extends Screen {
     private static final String[] CHANNELS = {"Turn X", "Turn Y", "Turn Z", "Move X", "Move up", "Move Z"};
-    private static final int ROW = 11, LIST_TOP = 48, LABEL_W = 90;
+    private static final int ROW = 12, LIST_TOP = 52, LABEL_W = 90;
     private static int actorIndex = 0;
     private static String part = Poser.ROOT;
 
@@ -26,6 +30,11 @@ public class EditorScreen extends Screen {
     private boolean scrubbing = false;
     private double dragRemainder = 0;
     private String message = "";
+    private boolean looking = false;
+    private final Set<Integer> held = new HashSet<>();
+    private Set<UUID> beforeSummon;
+    private String summonName;
+    private int summonWait = 0;
 
     public EditorScreen(Entity target) {
         super(Component.literal("Anim Studio"));
@@ -51,23 +60,23 @@ public class EditorScreen extends Screen {
 
         int x = 96;
         x = button("Summon", x, 4, 48, this::summon);
-        x = button("Add aimed", x, 4, 60, () -> add(target));
-        x = button("Add near", x, 4, 54, this::addNear);
+        x = button("Add aimed", x, 4, 60, () -> add(minecraft.crosshairPickEntity != null ? minecraft.crosshairPickEntity : target));
+        x = button("Add nearby", x, 4, 66, this::addNear);
         x = button("Remove", x, 4, 46, this::removeActor);
 
         x = 4;
         int y = height - 112;
-        x = button("Play/Stop", x, y, 56, Scene::togglePlay);
+        x = button("Play", x, y, 40, Scene::togglePlay);
         x = button("Loop", x, y, 34, () -> {
             Scene.current.loop = !Scene.current.loop;
             message = "Loop " + (Scene.current.loop ? "on" : "off");
         });
-        x = button("Len -", x, y, 34, () -> resize(-20));
-        x = button("Len +", x, y, 34, () -> resize(20));
-        x = button("+Key", x, y, 32, this::addKey);
-        x = button("-Key", x, y, 32, this::deleteKey);
-        x = button("Save", x, y, 32, () -> message = Scene.save() ? "Saved" : "Save failed");
-        x = button("Load", x, y, 32, () -> message = Scene.load() ? "Loaded" : "Nothing to load");
+        x = button("Shorter", x, y, 46, () -> resize(-20));
+        x = button("Longer", x, y, 44, () -> resize(20));
+        x = button("+ Keyframe", x, y, 64, this::addKey);
+        x = button("Delete key", x, y, 60, this::deleteKey);
+        x = button("Reset pose", x, y, 62, this::resetPose);
+        x = button("Clear part", x, y, 58, this::clearPart);
     }
 
     private int button(String label, int x, int y, int w, Runnable action) {
@@ -84,14 +93,55 @@ public class EditorScreen extends Screen {
             return;
         }
         float yaw = minecraft.player.getYRot() + 180;
+        beforeSummon = new HashSet<>();
+        for (Entity entity : minecraft.level.entitiesForRendering()) beforeSummon.add(entity.getUUID());
+        summonName = name;
+        summonWait = 60;
         minecraft.player.connection.sendCommand("execute at @s rotated ~ 0 run summon minecraft:mannequin ^ ^ ^3 "
                 + "{profile:\"" + name + "\",immovable:1b,hide_description:1b,Rotation:[" + yaw + "f,0f]}");
-        message = "Summoned. Close, aim at it, press K, then Add aimed";
+        message = "Summoning...";
+    }
+
+    @Override
+    public void tick() {
+        if (summonWait > 0) {
+            summonWait--;
+            for (Entity entity : minecraft.level.entitiesForRendering()) {
+                if (entity instanceof LivingEntity && !beforeSummon.contains(entity.getUUID()) && entity.distanceTo(minecraft.player) < 6) {
+                    add(entity);
+                    actor().name = summonName;
+                    summonWait = 0;
+                    message = summonName + " added";
+                    break;
+                }
+            }
+            if (summonWait == 0 && message.equals("Summoning...")) message = "Summon failed. Are cheats on?";
+        }
+        move(looking);
+    }
+
+    /** Fly around while the right mouse button is held. */
+    private void move(boolean active) {
+        var o = minecraft.options;
+        o.keyUp.setDown(active && held.contains(GLFW.GLFW_KEY_W));
+        o.keyDown.setDown(active && held.contains(GLFW.GLFW_KEY_S));
+        o.keyLeft.setDown(active && held.contains(GLFW.GLFW_KEY_A));
+        o.keyRight.setDown(active && held.contains(GLFW.GLFW_KEY_D));
+        o.keyJump.setDown(active && held.contains(GLFW.GLFW_KEY_SPACE));
+        o.keyShift.setDown(active && held.contains(GLFW.GLFW_KEY_LEFT_SHIFT));
+        o.keySprint.setDown(active && held.contains(GLFW.GLFW_KEY_LEFT_CONTROL));
+    }
+
+    @Override
+    public void removed() {
+        looking = false;
+        move(false);
+        super.removed();
     }
 
     private void add(Entity entity) {
         if (!(entity instanceof LivingEntity)) {
-            message = "Aim at a mannequin or mob before pressing K";
+            message = "Put the crosshair on a mannequin or mob first";
             return;
         }
         if (Scene.current.find(entity.getUUID()) != null) return;
@@ -112,7 +162,10 @@ public class EditorScreen extends Screen {
 
     private void removeActor() {
         Scene.Actor actor = actor();
-        if (actor != null) Scene.current.actors.remove(actor);
+        if (actor != null) {
+            Poser.setEmfPaused(actor.uuid(), false);
+            Scene.current.actors.remove(actor);
+        }
         actorIndex = 0;
     }
 
@@ -158,7 +211,32 @@ public class EditorScreen extends Screen {
         for (Scene.Actor actor : edited()) keyAtPlayhead(actor)[channel] += by;
     }
 
+    private void resetPose() {
+        for (Scene.Actor actor : edited()) Arrays.fill(keyAtPlayhead(actor), 0f);
+    }
+
+    private void clearPart() {
+        for (Scene.Actor actor : edited()) actor.tracks.remove(part);
+    }
+
     // ---- lookups ----
+
+    /** Outer skin layers and pack-added pieces follow their parent part, so they are hidden. */
+    private static boolean useful(String path) {
+        String last = path.substring(path.lastIndexOf('/') + 1);
+        return !path.contains("EMF") && !Set.of("hat", "jacket", "left_sleeve", "right_sleeve", "left_pants", "right_pants").contains(last);
+    }
+
+    private static String label(String path) {
+        String last = path.substring(path.lastIndexOf('/') + 1).replace('_', ' ');
+        return Character.toUpperCase(last.charAt(0)) + last.substring(1);
+    }
+
+    private String hint() {
+        if (actor() == null) return "Step 1: type a player name and click Summon";
+        if (actor().tracks.isEmpty()) return "Step 2: pick a part, click a time, then change a value on the right";
+        return "Space = play. Hold right mouse to look around and fly (WASD, Space, Shift)";
+    }
 
     private Scene.Actor actor() {
         List<Scene.Actor> actors = Scene.current.actors;
@@ -170,7 +248,7 @@ public class EditorScreen extends Screen {
     private List<String> parts() {
         Scene.Actor actor = actor();
         if (actor == null) return List.of();
-        return Poser.PARTS.getOrDefault(actor.uuid(), List.of(Poser.ROOT));
+        return Poser.PARTS.getOrDefault(actor.uuid(), List.of(Poser.ROOT)).stream().filter(EditorScreen::useful).toList();
     }
 
     private int listRows() {
@@ -178,18 +256,18 @@ public class EditorScreen extends Screen {
     }
 
     private int trackTop() {
-        return height - 80;
+        return height - 68;
     }
 
     private int trackRows() {
-        return 6;
+        return 5;
     }
 
     private List<String> trackNames() {
         List<String> names = new ArrayList<>();
         Scene.Actor actor = actor();
         if (actor == null) return names;
-        names.addAll(actor.tracks.keySet());
+        names.addAll(actor.tracks.keySet().stream().filter(EditorScreen::useful).toList());
         if (!names.contains(part)) names.add(part);
         return names;
     }
@@ -207,10 +285,10 @@ public class EditorScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-        g.fill(0, 24, 204, height - 116, 0x90000000);
-        g.text(font, "Actors (* = group)", 4, 36, 0xFFFFFF55);
-        g.text(font, "Parts", 108, 36, 0xFFFFFF55);
-        g.text(font, message, 4, 26, 0xFFAAFFAA);
+        g.fill(0, 36, 204, height - 116, 0x90000000);
+        g.text(font, "Actors (* = group)", 4, 40, 0xFFFFFF55);
+        g.text(font, "Parts", 108, 40, 0xFFFFFF55);
+        g.text(font, message.isEmpty() ? hint() : message + "  |  " + hint(), 4, 25, 0xFFAAFFAA);
 
         List<Scene.Actor> actors = Scene.current.actors;
         actor();
@@ -224,31 +302,36 @@ public class EditorScreen extends Screen {
         List<String> parts = parts();
         for (int i = 0; i < listRows() && i + partScroll < parts.size(); i++) {
             String p = parts.get(i + partScroll);
-            g.text(font, font.plainSubstrByWidth(p, 94), 108, LIST_TOP + i * ROW, p.equals(part) ? 0xFF55FFFF : 0xFFFFFFFF);
+            g.text(font, font.plainSubstrByWidth(label(p), 94), 108, LIST_TOP + i * ROW, p.equals(part) ? 0xFF55FFFF : 0xFFFFFFFF);
         }
 
         int px = width - 130;
-        g.fill(px - 4, 24, width, 130, 0x90000000);
-        g.text(font, "Drag left/right", px, 30, 0xFFFFFF55);
+        g.fill(px - 4, 36, width, 150, 0x90000000);
+        g.text(font, label(part), px, 40, 0xFFFFFF55);
         Scene.Actor selected = actor();
         Scene.Track track = selected == null ? null : selected.tracks.get(part);
         float[] v = track == null ? new float[6] : track.sample(Scene.time());
         for (int i = 0; i < 6; i++) {
-            int y = 44 + i * 14;
-            g.fill(px, y - 2, width - 4, y + 10, 0xA0333355);
-            g.text(font, CHANNELS[i] + ": " + String.format("%.1f", v[i]), px + 4, y, 0xFFFFFFFF);
+            int y = 56 + i * 15;
+            g.fill(px, y - 3, width - 4, y + 11, 0xA0333355);
+            g.text(font, "<", px + 4, y, 0xFFFFAA00);
+            g.text(font, ">", width - 12, y, 0xFFFFAA00);
+            g.centeredText(font, CHANNELS[i] + ": " + String.format("%.0f", v[i]), px + 63, y, 0xFFFFFFFF);
         }
 
         g.fill(0, height - 94, width, height, 0xB0000000);
         g.text(font, String.format("%.1fs / %.1fs", Scene.time() / 20, Scene.current.length / 20f), 4, height - 92, 0xFFFFFFFF);
         for (int t = 0; t <= Scene.current.length; t += 20) {
-            g.fill(xOfTick(t), height - 92, xOfTick(t) + 1, height, 0x60FFFFFF);
+            g.fill(xOfTick(t), height - 82, xOfTick(t) + 1, height, 0x60FFFFFF);
+            if (t % 20 == 0 && (Scene.current.length <= 400 || t % 100 == 0)) {
+                g.text(font, (t / 20) + "s", Math.min(width - 24, xOfTick(t) + 2), height - 91, 0xFFAAAAAA);
+            }
         }
         List<String> names = trackNames();
         for (int i = 0; i < trackRows() && i + trackScroll < names.size(); i++) {
             String name = names.get(i + trackScroll);
             int y = trackTop() + i * 13;
-            g.text(font, font.plainSubstrByWidth(name, LABEL_W - 6), 4, y, name.equals(part) ? 0xFF55FFFF : 0xFFCCCCCC);
+            g.text(font, font.plainSubstrByWidth(label(name), LABEL_W - 6), 4, y, name.equals(part) ? 0xFF55FFFF : 0xFFCCCCCC);
             Scene.Track t = selected.tracks.get(name);
             if (t == null) continue;
             for (int tick : t.keys.keySet()) {
@@ -265,6 +348,11 @@ public class EditorScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == 1) {
+            setFocused(null);
+            looking = true;
+            return true;
+        }
         if (super.mouseClicked(event, doubleClick)) return true;
         setFocused(null);
         double x = event.x(), y = event.y();
@@ -289,8 +377,12 @@ public class EditorScreen extends Screen {
             return true;
         }
 
-        if (x >= width - 130 && y >= 42 && y < 126 && actor() != null) {
-            dragChannel = Math.min(5, (int) ((y - 42) / 14));
+        if (x >= width - 130 && y >= 53 && y < 143 && actor() != null) {
+            int channel = Math.min(5, (int) ((y - 53) / 15));
+            float step = channel < 3 ? 5 : 1;
+            if (x < width - 114) change(channel, -step);
+            else if (x > width - 20) change(channel, step);
+            else dragChannel = channel;
             dragRemainder = 0;
             return true;
         }
@@ -316,6 +408,10 @@ public class EditorScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        if (looking) {
+            minecraft.player.turn(dx * 2.5, dy * 2.5);
+            return true;
+        }
         if (dragChannel >= 0) {
             // turning: 1 degree per pixel, moving: 1 model pixel per 4 screen pixels
             dragRemainder += dx * (dragChannel < 3 ? 1 : 0.25);
@@ -346,6 +442,10 @@ public class EditorScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == 1) {
+            looking = false;
+            move(false);
+        }
         dragChannel = -1;
         dragKey = -1;
         scrubbing = false;
@@ -365,11 +465,22 @@ public class EditorScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (looking) {
+            held.add(event.key());
+            return true;
+        }
+        if (!skinName.isFocused()) held.add(event.key());
         if (event.key() == GLFW.GLFW_KEY_SPACE && !skinName.isFocused()) {
             Scene.togglePlay();
             return true;
         }
         return super.keyPressed(event);
+    }
+
+    @Override
+    public boolean keyReleased(KeyEvent event) {
+        held.remove(event.key());
+        return super.keyReleased(event);
     }
 
     @Override
