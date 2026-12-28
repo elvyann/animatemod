@@ -16,4 +16,9 @@ public class ModelFeatureRendererMixin {
     private <S> void animstudio$pose(CallbackInfo ci, @Local(argsOnly = true) ModelFeatureRenderer.Submit<S> submit) {
         Poser.apply(submit.model(), submit.state());
     }
+
+    @Inject(method = "prepareModel", at = @At("TAIL"))
+    private <S> void animstudio$done(CallbackInfo ci, @Local(argsOnly = true) ModelFeatureRenderer.Submit<S> submit) {
+        Poser.clear(submit.model().root());
+    }
 }

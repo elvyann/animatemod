@@ -2,6 +2,6 @@
   "required": true,
   "package": "dev.animstudio.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["ModelPartAccessor", "LivingEntityRendererMixin", "ModelFeatureRendererMixin"],
+  "client": ["ModelPartAccessor", "ModelPartMixin", "LivingEntityRendererMixin", "ModelFeatureRendererMixin"],
   "injectors": { "defaultRequire": 1 }
 }

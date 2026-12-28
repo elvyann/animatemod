@@ -30,6 +30,9 @@ public class EditorScreen extends Screen {
     private boolean scrubbing = false;
     private double dragRemainder = 0;
     private String message = "";
+    private final Gizmo gizmo = new Gizmo();
+    private static boolean rotateMode = true;
+    private int dragAxis = -1;
     private boolean looking = false;
     private final Set<Integer> held = new HashSet<>();
     private Set<UUID> beforeSummon;
@@ -63,6 +66,8 @@ public class EditorScreen extends Screen {
         x = button("Add aimed", x, 4, 60, () -> add(minecraft.crosshairPickEntity != null ? minecraft.crosshairPickEntity : target));
         x = button("Add nearby", x, 4, 66, this::addNear);
         x = button("Remove", x, 4, 46, this::removeActor);
+        x = button("Rotate", x + 6, 4, 46, () -> rotateMode = true);
+        x = button("Move", x, 4, 38, () -> rotateMode = false);
 
         x = 4;
         int y = height - 112;
@@ -163,7 +168,7 @@ public class EditorScreen extends Screen {
     private void removeActor() {
         Scene.Actor actor = actor();
         if (actor != null) {
-            Poser.setEmfPaused(actor.uuid(), false);
+            Poser.useVanillaModel(actor.uuid(), false);
             Scene.current.actors.remove(actor);
         }
         actorIndex = 0;
@@ -235,7 +240,7 @@ public class EditorScreen extends Screen {
     private String hint() {
         if (actor() == null) return "Step 1: type a player name and click Summon";
         if (actor().tracks.isEmpty()) return "Step 2: pick a part, click a time, then change a value on the right";
-        return "Space = play. Hold right mouse to look around and fly (WASD, Space, Shift)";
+        return rotateMode ? "Drag a coloured ring to turn. Right mouse = look/fly" : "Drag a coloured arrow to move. Right mouse = look/fly";
     }
 
     private Scene.Actor actor() {
@@ -285,6 +290,7 @@ public class EditorScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        drawGizmo(g, mouseX, mouseY);
         g.fill(0, 36, 204, height - 116, 0x90000000);
         g.text(font, "Actors (* = group)", 4, 40, 0xFFFFFF55);
         g.text(font, "Parts", 108, 40, 0xFFFFFF55);
@@ -342,6 +348,41 @@ public class EditorScreen extends Screen {
         g.fill(xOfTick(Scene.time()), height - 94, xOfTick(Scene.time()) + 1, height, 0xFFFF5555);
 
         super.extractRenderState(g, mouseX, mouseY, delta);
+    }
+
+    /** A dot on each part (click to select) and the handles on the selected one. */
+    private void drawGizmo(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        Scene.Actor a = actor();
+        if (a == null || !minecraft.options.getCameraType().isFirstPerson()) return;
+        for (String p : parts()) {
+            double[] dot = dot(a, p);
+            if (dot != null) g.fill((int) dot[0] - 2, (int) dot[1] - 2, (int) dot[0] + 3, (int) dot[1] + 3, 0xFFFFFFFF);
+        }
+        if (gizmo.update(a, part, width, height)) {
+            gizmo.draw(g, rotateMode, dragAxis >= 0 ? dragAxis : gizmo.pick(mouseX, mouseY, rotateMode));
+        }
+    }
+
+    private double[] dot(Scene.Actor a, String p) {
+        var at = gizmo.locate(a, p, Gizmo.values(a, p), Gizmo.values(a, Poser.ROOT));
+        return at == null ? null : gizmo.project(at, width, height);
+    }
+
+    private boolean clickScene(double x, double y) {
+        Scene.Actor a = actor();
+        if (a == null || !minecraft.options.getCameraType().isFirstPerson()) return false;
+        if (gizmo.update(a, part, width, height)) {
+            dragAxis = gizmo.pick(x, y, rotateMode);
+            if (dragAxis >= 0) return true;
+        }
+        for (String p : parts()) {
+            double[] dot = dot(a, p);
+            if (dot != null && Math.hypot(dot[0] - x, dot[1] - y) < 6) {
+                part = p;
+                return true;
+            }
+        }
+        return false;
     }
 
     // ---- input ----
@@ -403,13 +444,20 @@ public class EditorScreen extends Screen {
             }
             return true;
         }
-        return false;
+        return clickScene(x, y);
     }
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
         if (looking) {
             minecraft.player.turn(dx * 2.5, dy * 2.5);
+            return true;
+        }
+        if (dragAxis >= 0) {
+            if (actor() != null && gizmo.update(actor(), part, width, height)) {
+                float by = gizmo.drag(dragAxis, rotateMode, event.x(), event.y(), dx, dy);
+                if (by != 0) change(rotateMode ? dragAxis : dragAxis + 3, by);
+            }
             return true;
         }
         if (dragChannel >= 0) {
@@ -446,6 +494,7 @@ public class EditorScreen extends Screen {
             looking = false;
             move(false);
         }
+        dragAxis = -1;
         dragChannel = -1;
         dragKey = -1;
         scrubbing = false;
